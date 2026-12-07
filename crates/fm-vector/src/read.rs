@@ -107,6 +107,43 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+/// A staff's line of a bar that is a whole-bar rest, its rehearsal marks after its rest (`R`)
+/// taken out: `P: ^"No swing" R \\mark:"E"` → (`P: ^"No swing" R`, `\\mark:"E"`). A mark after
+/// the rest stands at the barline the bar ends at; words after it stay where they are.
+fn after_rest(line: &str) -> (String, String) {
+    // the line's tokens, split at spaces outside quotes
+    let mut tokens = Vec::new();
+    let mut quoted = false;
+    let mut start = 0;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ' ' if !quoted => {
+                tokens.push(&line[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    tokens.push(&line[start..]);
+    let Some(r) = tokens.iter().position(|t| *t == "R") else {
+        return (line.to_string(), String::new());
+    };
+    let (marks, rest): (Vec<(usize, &str)>, Vec<(usize, &str)>) = tokens
+        .iter()
+        .copied()
+        .enumerate()
+        .partition(|(k, t)| *k > r && t.starts_with("\\mark"));
+    let join = |v: Vec<(usize, &str)>| {
+        v.into_iter()
+            .map(|(_, t)| t)
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    (join(rest), join(marks))
+}
+
 fn refuse(why: impl Into<String>) -> Refusal {
     Refusal {
         system: None,
@@ -263,26 +300,34 @@ pub(crate) fn on_staff_for_time(g: &Glyph, top: f64, bottom: f64, sp: f64, size:
 }
 
 /// A multi-bar rest's bars on a staff: a thick bar along its middle line, more than four spaces
-/// long (between short strokes at its ends). Their left and right edges.
+/// long (between short strokes at its ends), filled as a shape or stroked as a thick level line
+/// (Finale and others). Their left and right edges.
 fn multi_rests(pg: &Page, st: &Staff, sp: f64) -> Vec<(f64, f64)> {
     let mid = (st.top() + st.bottom()) / 2.0;
-    pg.polys
+    let filled = pg.polys.iter().filter(|p| p.len() == 4).map(|p| {
+        (
+            p.iter().map(|q| q.0).fold(f64::MAX, f64::min),
+            p.iter().map(|q| q.1).fold(f64::MAX, f64::min),
+            p.iter().map(|q| q.0).fold(f64::MIN, f64::max),
+            p.iter().map(|q| q.1).fold(f64::MIN, f64::max),
+        )
+    });
+    let stroked = pg
+        .hlines
         .iter()
-        .filter(|p| p.len() == 4)
-        .filter_map(|p| {
-            let x0 = p.iter().map(|q| q.0).fold(f64::MAX, f64::min);
-            let x1 = p.iter().map(|q| q.0).fold(f64::MIN, f64::max);
-            let y0 = p.iter().map(|q| q.1).fold(f64::MAX, f64::min);
-            let y1 = p.iter().map(|q| q.1).fold(f64::MIN, f64::max);
-            (x1 - x0 > 4.0 * sp
+        .map(|l| (l.x0, l.y - l.w / 2.0, l.x1, l.y + l.w / 2.0));
+    filled
+        .chain(stroked)
+        .filter(|&(x0, y0, x1, y1)| {
+            x1 - x0 > 4.0 * sp
                 && y1 - y0 > 0.5 * sp
                 && y1 - y0 < 1.5 * sp
                 && ((y0 + y1) / 2.0 - mid).abs() < 0.5 * sp
                 && st.left < x0
                 && x1 < st.right
-                && !stemmed(pg, (x0, y0, x1, y1), sp))
-            .then_some((x0, x1))
+                && !stemmed(pg, (x0, y0, x1, y1), sp)
         })
+        .map(|(x0, _, x1, _)| (x0, x1))
         .collect()
 }
 
@@ -1117,6 +1162,24 @@ impl SystemRead {
                     lines.push(format!("barline {s}"));
                 }
             }
+            // a multi-bar rest: what is written after its rest (a rehearsal mark at the
+            // barline it ends at) goes with its last bar, not its first
+            let split: Vec<Vec<(String, String)>> = bar
+                .staves
+                .iter()
+                .map(|(staff_lines, _)| {
+                    staff_lines
+                        .iter()
+                        .map(|l| {
+                            if bar.rests > 1 {
+                                after_rest(l)
+                            } else {
+                                (l.clone(), String::new())
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
             for (i, (staff_lines, _)) in bar.staves.iter().enumerate() {
                 if b == 0 {
                     if let Some(c) = self.clef_changes[i] {
@@ -1124,8 +1187,8 @@ impl SystemRead {
                         lines.push(format!("clef {name} {c}"));
                     }
                 }
-                for l in staff_lines {
-                    lines.push(l.clone());
+                for (j, l) in staff_lines.iter().enumerate() {
+                    lines.push(split[i][j].0.clone());
                     let name = l.split(':').next().unwrap_or("");
                     if !name.contains('/') {
                         if let Some(ws) = words.get(&(b, name.to_string())) {
@@ -1135,14 +1198,27 @@ impl SystemRead {
                 }
             }
             out.push(lines.join("\n"));
-            // the rest of a multi-bar rest
+            // the rest of a multi-bar rest: each staff's bar's rest alone (the words and
+            // dynamics over the rest belong to its first bar, a mark at its end to its last),
+            // under the ending it is in
             for k in 1..bar.rests {
                 let mut lines = vec![format!("bar {}", bar.number + k)];
                 if let Some(e) = bar.end.filter(|_| k == bar.rests - 1) {
                     lines.push(format!("barline {e}"));
                 }
-                for (staff_lines, _) in &bar.staves {
-                    lines.extend(staff_lines.iter().cloned());
+                if let Some(n) = &bar.ending {
+                    lines.push(format!("ending {n}"));
+                }
+                for (i, (staff_lines, _)) in bar.staves.iter().enumerate() {
+                    lines.extend(staff_lines.iter().enumerate().map(|(j, l)| {
+                        let name = l.split(':').next().unwrap_or("");
+                        let tail = &split[i][j].1;
+                        if k == bar.rests - 1 && !tail.is_empty() {
+                            format!("{name}: R {tail}")
+                        } else {
+                            format!("{name}: R")
+                        }
+                    }));
                 }
                 out.push(lines.join("\n"));
             }
@@ -5527,6 +5603,42 @@ mod tests {
     }
 
     #[test]
+    fn only_the_marks_after_a_rest_move_to_its_last_bar() {
+        assert_eq!(
+            after_rest(r#"P: ^"No swing" R \mark:"E""#),
+            (
+                r#"P: ^"No swing" R"#.to_string(),
+                r#"\mark:"E""#.to_string()
+            )
+        );
+        // words after the rest are over its first bar
+        assert_eq!(
+            after_rest(r#"P: R ^"back to 16th note""#),
+            (r#"P: R ^"back to 16th note""#.to_string(), String::new())
+        );
+        // a quoted R is no rest
+        assert_eq!(
+            after_rest(r#"P: ^"R" c4"#),
+            (r#"P: ^"R" c4"#.to_string(), String::new())
+        );
+    }
+
+    #[test]
+    fn a_multi_bar_rest_may_be_stroked_as_a_thick_line() {
+        let line = |x0: f64, x1: f64, y: f64, w: f64| crate::page::HLine { x0, x1, y, w };
+        let pg = Page {
+            hlines: vec![
+                line(20.0, 40.0, 12.0, 0.7), // on the middle line, thick: a multi-bar rest
+                line(0.0, 100.0, 12.0, 0.1), // the staff's own middle line
+                line(50.0, 60.0, 14.0, 0.7), // off the middle line
+                line(62.0, 64.0, 12.0, 0.7), // too short
+            ],
+            ..Page::default()
+        };
+        assert_eq!(multi_rests(&pg, &staff(10.0), 1.0), vec![(20.0, 40.0)]);
+    }
+
+    #[test]
     fn a_multi_bar_rest_writes_its_bars() {
         let mut rest = Ev::spacer(Q::int(4), 20.0);
         rest.rest = crate::staff::Rest::Bar;
@@ -5543,7 +5655,10 @@ mod tests {
             key_changes: vec![None],
             end: Some("double"),
             start_before: None,
-            staves: vec![(vec!["P: R".to_string()], vec![rest])],
+            staves: vec![(
+                vec!["P: ^\"No swing\" R \\mark:\"E\"".to_string()],
+                vec![rest],
+            )],
             left: 0.0,
             right: 100.0,
             jumps: Vec::new(),
@@ -5551,7 +5666,7 @@ mod tests {
             tempo: None,
             rests: 3,
         };
-        let sys = SystemRead {
+        let mut sys = SystemRead {
             fifths: 0,
             bar_keys: Vec::new(),
             keys_out: Vec::new(),
@@ -5580,7 +5695,14 @@ mod tests {
         };
         assert_eq!(
             sys.text(&BTreeMap::new()),
-            "bar 3 system\nP: R\n\nbar 4\nP: R\n\nbar 5\nbarline double\nP: R\n"
+            // the words over the rest stand in its first bar, the mark at its end in its last
+            "bar 3 system\nP: ^\"No swing\" R\n\nbar 4\nP: R\n\nbar 5\nbarline double\nP: R \\mark:\"E\"\n"
+        );
+        // in an ending, every bar of it is
+        sys.bars[0].ending = Some("3".to_string());
+        assert_eq!(
+            sys.text(&BTreeMap::new()),
+            "bar 3 system\nending 3\nP: ^\"No swing\" R\n\nbar 4\nending 3\nP: R\n\nbar 5\nbarline double\nending 3\nP: R \\mark:\"E\"\n"
         );
     }
 
