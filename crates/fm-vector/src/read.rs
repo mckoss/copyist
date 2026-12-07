@@ -473,7 +473,15 @@ fn read_pass(
                 .iter()
                 .filter(|s| {
                     let st = &s.staves[at];
-                    lyrics::band(&pages[s.page], st, s.staves.get(at + 1), st.left, st.right).len()
+                    lyrics::band(
+                        &pages[s.page],
+                        st,
+                        s.staves.get(at + 1),
+                        0.0,
+                        st.left,
+                        st.right,
+                    )
+                    .len()
                         >= 4
                 })
                 .count();
@@ -500,6 +508,8 @@ fn read_pass(
     let mut notices = Vec::new();
     let mut total_bars = 0;
     let last_system = systems.len() - 1;
+    // whether the system before ended in a sung staff
+    let mut sung_last = false;
     for (si, sys) in systems.iter().enumerate() {
         let at = |why: String| Refusal {
             system: Some((si + 1, sys.page + 1)),
@@ -540,6 +550,13 @@ fn read_pass(
         let sung: BTreeSet<usize> = (0..names.len())
             .filter(|&i| voice_staves.contains(&names[i]))
             .collect();
+        // the system above on the page ends in a sung staff: the bottom of that staff
+        let sung_above = if ceiling > 0.0 && sung_last {
+            ceiling
+        } else {
+            0.0
+        };
+        sung_last = sung.contains(&(names.len() - 1));
         carry.system = si;
         carry.page = sys.page;
         let mut read = read_system(
@@ -552,6 +569,7 @@ fn read_pass(
             ceiling,
             floor,
             &sung,
+            sung_above,
         )
         .map_err(|u| at(u.0))?;
         // the parts the page does not tell apart here: their bars are left as rests
@@ -727,6 +745,7 @@ fn read_pass(
             &names,
             &read,
             &voice_staves,
+            floor,
             &mut carry,
         );
         let mut text = notes_text;
@@ -1949,6 +1968,7 @@ fn read_system(
     ceiling: f64,
     floor: f64,
     sung: &BTreeSet<usize>,
+    sung_above: f64,
 ) -> Res<SystemRead> {
     let mine = &sys.staves;
     let sp = mine[0].sp();
@@ -3036,11 +3056,12 @@ fn read_system(
         ceiling,
         floor,
         sung,
+        sung_above,
     };
     for &(i, x, c) in &clef_marks {
         marks::put(&mut per_bar, &msys, i, x, format!("\\clef:{c}"));
     }
-    crate::cues::mark_sung(pg, mine, sung, &mut per_bar, left, right);
+    crate::cues::mark_sung(pg, mine, sung, floor, &mut per_bar, left, right);
     let placed = marks::place(&msys, &mut per_bar, &mut carry.open);
     let notices = left_out;
 
@@ -3845,6 +3866,7 @@ fn place_words(
     names: &[String],
     read: &SystemRead,
     voices: &BTreeSet<String>,
+    floor: f64,
     carry: &mut Carry,
 ) -> BTreeMap<(usize, String), Vec<String>> {
     let mut out: BTreeMap<(usize, String), Vec<String>> = BTreeMap::new();
@@ -3855,7 +3877,10 @@ fn place_words(
         let staff: &Staff = &sys.staves[i];
         let sp = staff.sp();
         let (x0, x1) = (read.bars[0].left, read.bars.last().unwrap().right);
-        let lines = lyrics::verse_lines(lyrics::band(pg, staff, sys.staves.get(i + 1), x0, x1), sp);
+        let lines = lyrics::verse_lines(
+            lyrics::band(pg, staff, sys.staves.get(i + 1), floor, x0, x1),
+            sp,
+        );
         // the sung notes: the upper voice's notes not reached by a tie
         #[derive(Clone, Copy, PartialEq)]
         enum K {
