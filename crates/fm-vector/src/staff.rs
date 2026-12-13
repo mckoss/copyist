@@ -822,10 +822,18 @@ pub fn read_staff_bar(
     }
     ink_stems(&mut out, &stems, &hung, &heads, &pg.glyphs, sp);
     // grace notes: smaller heads, slashed when a stroke crosses the stem
+    let biggest = heads.iter().map(|h| h.size).fold(0.0, f64::max);
     for c in out.iter_mut() {
         // a music font is set four staff spaces to the em: a head well under that is a grace
-        // note's (a small staff's heads are small with it)
-        if !c.heads.is_empty() && c.heads.iter().all(|h| h.size < 0.8 * 4.0 * sp) {
+        // note's (a small staff's heads are small with it). A bar set small all through (a cue
+        // passage, three quarters the size) is no bar of grace notes: a small head is a grace
+        // note's next to the bar's bigger heads, or, where it is itself the biggest, only if it
+        // is under three fifths of a full one
+        let grace = |h: &Glyph| {
+            h.size < 0.8 * 4.0 * sp
+                && if biggest > 1.05 * h.size { h.size < 0.8 * biggest } else { h.size < 0.6 * 4.0 * sp }
+        };
+        if !c.heads.is_empty() && c.heads.iter().all(grace) {
             let slashed = c.stem.is_some_and(|st| {
                 pg.diagonals.iter().any(|d| {
                     d.0 < st.x
@@ -4985,6 +4993,46 @@ mod tests {
             ..pg
         };
         assert!(read_staff_bar(&pg, &glyphs, &staff_at_20(), 0.0, 30.0, 1.0, &clefs).is_err());
+    }
+
+    #[test]
+    fn a_bar_set_small_all_through_is_no_bar_of_grace_notes() {
+        // a cue passage: four quarters at three quarters the size, each with its stem, and a
+        // grace note (half the size) before the first
+        let small = |x: f64, y: f64, size: f64| Glyph {
+            code: 0xE0A4,
+            x0: x,
+            x1: x + 0.3 * size,
+            y,
+            size,
+        };
+        let cue: Vec<Glyph> = (0..4).map(|k| small(8.0 + 5.0 * k as f64, 22.0, 3.0)).collect();
+        let cue_stems: Vec<VLine> = cue.iter().map(|h| stem(h.x1, 18.5, 22.0)).collect();
+        let mut glyphs = vec![small(6.0, 21.0, 2.0)];
+        glyphs.extend(cue.iter().copied());
+        let mut vlines = vec![stem(6.6, 19.0, 21.0)];
+        vlines.extend(cue_stems.iter().copied());
+        let pg = Page {
+            width: 600.0,
+            size: 4.0,
+            glyphs: glyphs.clone(),
+            vlines,
+            ..Page::default()
+        };
+        let clefs = [(f64::MIN, "treble")];
+        let ev = read_staff_bar(&pg, &glyphs, &staff_at_20(), 0.0, 30.0, 1.0, &clefs).unwrap();
+        assert_eq!(ev.len(), 5);
+        assert_eq!(ev[0].grace, Some(false));
+        assert!(ev[1..].iter().all(|e| e.grace.is_none()), "{:?}", ev.iter().map(|e| e.grace).collect::<Vec<_>>());
+        // the cue passage alone: no grace notes at all
+        let pg = Page {
+            glyphs: cue.clone(),
+            vlines: cue_stems,
+            ..pg
+        };
+        let ev = read_staff_bar(&pg, &cue, &staff_at_20(), 0.0, 30.0, 1.0, &clefs).unwrap();
+        assert_eq!(ev.len(), 4);
+        assert!(ev.iter().all(|e| e.grace.is_none()));
     }
 
     fn three_at(x: f64, y: f64) -> Glyph {
