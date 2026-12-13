@@ -423,7 +423,9 @@ pub fn companion_glyph(byte: u8, high: f64) -> Option<Sym> {
     marks_glyph(byte, tall)
 }
 
-/// The SMuFL glyph of a byte of Opus Text: dynamics, and the numbers over tuplets.
+/// The SMuFL glyph of a byte of Opus Text: dynamics, the numbers over tuplets, and the notes of
+/// metronome marks ("q = 120": `w` `h` `q` `e` `x` from the whole note to the sixteenth), as
+/// SMuFL's metronome notes, which the tempo reader looks for between the mark's words.
 pub fn marks_glyph(byte: u8, tall: bool) -> Option<Sym> {
     match byte {
         0x70 => sym(0xE520),
@@ -433,6 +435,11 @@ pub fn marks_glyph(byte: u8, tall: bool) -> Option<Sym> {
         0x73 => sym(0xE524),
         0x7A => sym(0xE525),
         0x30..=0x39 => sym(0xE880 + (byte - 0x30) as u32),
+        0x77 => sym(0xE1D2),
+        0x68 => sym(0xE1D3),
+        0x71 => sym(0xE1D5),
+        0x65 => sym(0xE1D7),
+        0x78 => sym(0xE1D9),
         _ => None,
     }
 }
@@ -563,5 +570,17 @@ mod tests {
         assert_eq!(special_glyph(0x66, false).unwrap().scale, 0.6);
         assert!(special_glyph(0x66, true).is_none());
         assert_eq!(marks_glyph(0x66, true).unwrap().code, 0xE522);
+    }
+
+    #[test]
+    fn opus_text_s_note_letters_are_the_notes_of_metronome_marks() {
+        // "q = 120" is set with Opus Text's q, a quarter note; w h e x are the other values
+        assert_eq!(marks_glyph(0x71, true).unwrap().code, 0xE1D5);
+        assert_eq!(marks_glyph(0x77, false).unwrap().code, 0xE1D2);
+        assert_eq!(marks_glyph(0x68, true).unwrap().code, 0xE1D3);
+        assert_eq!(marks_glyph(0x65, true).unwrap().code, 0xE1D7);
+        assert_eq!(marks_glyph(0x78, true).unwrap().code, 0xE1D9);
+        // (the same letters in a companion font with no name)
+        assert_eq!(companion_glyph(0x71, 1.0).unwrap().code, 0xE1D5);
     }
 }
