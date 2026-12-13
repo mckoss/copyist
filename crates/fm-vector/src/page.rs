@@ -433,14 +433,18 @@ fn font_roles<'d>(devs: impl Iterator<Item = &'d Collect> + Clone) -> Fonts {
             continue;
         }
         let named = names.get(&key).and_then(|n| legacy::role_by_name(n));
+        // (the decodings in their order of likelihood: the first of those that set the most
+        // noteheads, since a glyph with only a private code is a byte in every decoding)
         let (mut best, mut n) = legacy::DECODINGS
             .iter()
+            .rev()
             .map(|&d| (d, heads(gs, d)))
             .max_by_key(|&(_, n)| n)
             .unwrap();
         // a font with no name that sets more of the capella layout's noteheads than of Sonata's
         let capella = legacy::DECODINGS
             .iter()
+            .rev()
             .map(|&d| (d, heads_of(gs, d, legacy::is_capella_head)))
             .max_by_key(|&(_, n)| n)
             .filter(|&(_, c)| named.is_none() && c > 2 * n);
@@ -812,6 +816,14 @@ impl Collect {
                 y: g.y - sym.rise * em,
                 size: em * sym.scale,
             };
+            // the stroke through a grace note's stem set as a glyph: the stroke it stands for,
+            // rising from the glyph's origin to a third of an em above (for the bar reader,
+            // which finds a grace note's slash among the strokes crossing its stem)
+            if sym.code == legacy::GRACE_SLASH {
+                self.diagonals
+                    .push((glyph.x0, g.y, glyph.x1, g.y - 0.35 * em, 0.05 * em));
+                continue;
+            }
             if sym.code == legacy::DOT_BY_PLACE || sym.code == lilypond::DOT {
                 dots.push(glyph);
             } else {
@@ -1850,6 +1862,23 @@ mod tests {
             at(0xE4A2),
             vec![(150.0, 90.0), (202.0, 114.0), (202.0, 119.0)]
         );
+    }
+
+    #[test]
+    fn a_grace_note_s_stroke_set_as_a_glyph_is_a_stroke() {
+        // Opus Special's stroke (0xDE) at the foot of a grace note's stem, 8 to the em
+        let mut dev = Collect::default();
+        let mut g = drawn(TYPE1 + 52, 0xDE, 0.35);
+        (g.x0, g.x1_ink, g.y, g.size) = (70.2, 73.8, 135.1, 8.4);
+        dev.drawn.push(g);
+        let mut fonts = Fonts::new();
+        fonts.insert(TYPE1 + 52, (Role::Special, Decoding::Private));
+        dev.sort_glyphs(&fonts);
+        assert!(dev.glyphs.is_empty());
+        assert_eq!(dev.diagonals.len(), 1);
+        let d = dev.diagonals[0];
+        assert_eq!((d.0, d.1, d.2), (70.2, 135.1, 73.8));
+        assert!((d.3 - (135.1 - 0.35 * 8.4)).abs() < 1e-9);
     }
 
     #[test]
