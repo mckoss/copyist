@@ -74,6 +74,10 @@ pub const DECODINGS: [Decoding; 4] = [
 /// A dot, to be told by its place: an augmentation dot or a staccato dot.
 pub const DOT_BY_PLACE: u32 = 0;
 
+/// SMuFL's stroke through a grace note's stem (graceNoteSlashStemUp), which a font may set as a
+/// glyph of its own: the page reader turns it into the stroke it stands for.
+pub const GRACE_SLASH: u32 = 0xE564;
+
 /// A glyph as SMuFL has it: the code point, how large it is drawn next to the font's own
 /// noteheads (a grace note's head is a glyph of its own, not a smaller size), and how far above
 /// this font's origin SMuFL's is, in ems.
@@ -122,11 +126,17 @@ impl Decoding {
             Decoding::Private => (0xF000..=0xF0FF)
                 .contains(&uni)
                 .then(|| (uni - 0xF000) as u8),
-            Decoding::Windows => windows_byte(uni),
-            Decoding::Mac => mac_byte(uni),
+            // (a symbol font read by its Unicode has some glyphs with none but a private code)
+            Decoding::Windows => windows_byte(uni).or_else(|| private_byte(uni)),
+            Decoding::Mac => mac_byte(uni).or_else(|| private_byte(uni)),
             Decoding::Shape => None,
         }
     }
+}
+
+/// The byte of a private use area code, U+F000 + byte.
+fn private_byte(uni: u32) -> Option<u8> {
+    (0xF000..=0xF0FF).contains(&uni).then(|| (uni - 0xF000) as u8)
 }
 
 /// Windows-1252 backwards: the bytes 0x80 to 0x9F are its own, the rest Latin-1.
@@ -399,10 +409,12 @@ pub fn merged_glyph(family: Family, byte: u8, high: f64) -> Option<Sym> {
     main_glyph(family, byte, tall)
 }
 
-/// The SMuFL glyph of a byte of Opus Special: grace noteheads and flags, dots, the brace.
+/// The SMuFL glyph of a byte of Opus Special: grace noteheads and flags, the stroke through a
+/// grace note's stem (0xDE, as SMuFL's slash), dots, the brace.
 pub fn special_glyph(byte: u8, tall: bool) -> Option<Sym> {
     match byte {
         0xAA | 0x99 | 0x00 | 0x24 => sym(DOT_BY_PLACE),
+        0xDE => sym(GRACE_SLASH),
         0x65 | 0x66 if !tall => small(0xE0A4),
         0x45 | 0x46 if !tall => small(0xE0A3),
         0x21 | 0xA1 | 0xB0 => small(0xE240),
@@ -563,5 +575,15 @@ mod tests {
         assert_eq!(special_glyph(0x66, false).unwrap().scale, 0.6);
         assert!(special_glyph(0x66, true).is_none());
         assert_eq!(marks_glyph(0x66, true).unwrap().code, 0xE522);
+    }
+
+    #[test]
+    fn a_symbol_font_s_private_codes_are_bytes_too() {
+        // Opus Special subset: its dot has a Unicode (the trade mark sign, Windows 0x99), its
+        // grace-note stroke only the private code U+F0DE
+        assert_eq!(Decoding::Windows.byte(4, 0x2122), Some(0x99));
+        assert_eq!(Decoding::Windows.byte(5, 0xF0DE), Some(0xDE));
+        assert_eq!(Decoding::Mac.byte(5, 0xF0DE), Some(0xDE));
+        assert_eq!(special_glyph(0xDE, false).unwrap().code, GRACE_SLASH);
     }
 }
