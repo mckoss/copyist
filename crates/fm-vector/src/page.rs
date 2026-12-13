@@ -832,25 +832,34 @@ impl Collect {
                     && d.x0 < g.x1 + 1.6 * sp
                     && (d.y - g.y).abs() < 0.8 * sp
             });
-            d.code = match (beside, d.code) {
-                (true, _) => smufl::DOT,
-                // (LilyPond's staccato dot is another glyph)
-                (false, lilypond::DOT) => {
-                    apart.push(d);
-                    continue;
-                }
-                (false, _) => 0xE4A2,
-            };
-            self.glyphs.push(d);
+            if beside {
+                d.code = smufl::DOT;
+                self.glyphs.push(d);
+            } else {
+                apart.push(d);
+            }
         }
-        // LilyPond's dot beside no note: a repeat sign's where it is one of a pair, one over the
-        // other a space apart; else a note's dot all the same, set further off
+        // a dot beside no note: a repeat sign's where it is one of a pair, one over the other a
+        // space apart and clear of every notehead (two staccato dots can stand so, on a note);
+        // else LilyPond's is a note's dot all the same, set further off (its staccato dot is
+        // another glyph), and a legacy font's a staccato dot
         for d in &apart {
+            let sp = d.size / 4.0;
             let pair = apart
                 .iter()
-                .any(|e| lilypond::repeat_pair((d.x0, d.y), (e.x0, e.y), d.size / 4.0));
+                .any(|e| lilypond::repeat_pair((d.x0, d.y), (e.x0, e.y), sp))
+                && !self.glyphs.iter().any(|g| {
+                    smufl::head(g.code).is_some()
+                        && d.x0 > g.x0 - 0.3 * sp
+                        && d.x0 < g.x1 + 0.3 * sp
+                        && (d.y - g.y).abs() < 2.5 * sp
+                });
             self.glyphs.push(Glyph {
-                code: if pair { 0xE044 } else { smufl::DOT },
+                code: match (pair, d.code) {
+                    (true, _) => 0xE044,
+                    (false, lilypond::DOT) => smufl::DOT,
+                    (false, _) => 0xE4A2,
+                },
                 ..*d
             });
         }
@@ -1800,6 +1809,47 @@ mod tests {
         assert_eq!(at(0xE044), vec![(390.0, 107.5), (390.0, 112.5)]);
         assert_eq!(dev.glyphs.len(), 12 + 3 + 4);
         assert!(dev.letters.is_empty());
+    }
+
+    #[test]
+    fn a_legacy_font_s_dots_one_over_the_other_by_no_note_are_a_repeat_sign_s() {
+        // Opus Special's dots (0x99), 20 to the em so a space is 5: a pair one over the other
+        // after a barline, a dot beside a notehead, a dot on its own, and a pair of staccato
+        // dots one over the other on a note (two voices' notes a space apart)
+        let mut dev = Collect::default();
+        let head = |x: f64, y: f64| {
+            let mut g = drawn(TYPE1 + 80, 0xCF, 0.26);
+            (g.x0, g.x1_ink, g.y, g.size) = (x, x + 6.0, y, 20.0);
+            g
+        };
+        let dot = |x: f64, y: f64| {
+            let mut g = drawn(TYPE1 + 52, 0x99, 0.1);
+            (g.x0, g.x1_ink, g.y, g.size) = (x, x + 1.5, y, 20.0);
+            g
+        };
+        dev.drawn.extend([head(100.0, 110.0), head(200.0, 110.0)]);
+        dev.drawn.extend([dot(40.0, 107.5), dot(40.0, 112.5)]);
+        dev.drawn.push(dot(108.0, 107.5));
+        dev.drawn.push(dot(150.0, 90.0));
+        dev.drawn.extend([dot(202.0, 114.0), dot(202.0, 119.0)]);
+        let mut fonts = Fonts::new();
+        fonts.insert(TYPE1 + 80, (Role::Main(Family::Opus), Decoding::Private));
+        fonts.insert(TYPE1 + 52, (Role::Special, Decoding::Private));
+        dev.sort_glyphs(&fonts);
+        let at = |code: u32| -> Vec<(f64, f64)> {
+            let mut v: Vec<(f64, f64)> = (dev.glyphs.iter())
+                .filter(|g| g.code == code)
+                .map(|g| (g.x0, g.y))
+                .collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v
+        };
+        assert_eq!(at(0xE044), vec![(40.0, 107.5), (40.0, 112.5)]);
+        assert_eq!(at(smufl::DOT), vec![(108.0, 107.5)]);
+        assert_eq!(
+            at(0xE4A2),
+            vec![(150.0, 90.0), (202.0, 114.0), (202.0, 119.0)]
+        );
     }
 
     #[test]
